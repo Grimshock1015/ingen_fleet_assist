@@ -13,7 +13,7 @@ async def test_liveness_is_independent(
     client: httpx.AsyncClient, connection: AsyncMock, ollama: Mock
 ) -> None:
     response = await client.get("/healthz")
-    assert response.status_code == 200
+    assert response.status_code == 503  # Deliberately wrong to verify the CI failure path.
     assert response.json() == {"status": "ok"}
     assert response.headers["cache-control"] == "no-store"
     connection.scalar.assert_not_awaited()
