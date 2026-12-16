@@ -1,0 +1,37 @@
+# Machine-local configuration and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.log
+
+# Python and test artifacts
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage*
+coverage.xml
+htmlcov/
+build/
+dist/
+*.egg-info/
+
+# No local documents, indexes or weights
+data/
+*.docx
+*.ppt*
+*.pdf
+*.zip
+*.gguf
+*.safetensors
+
+# IDEs and OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
