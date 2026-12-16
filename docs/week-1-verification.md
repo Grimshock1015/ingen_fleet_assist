@@ -1,6 +1,6 @@
 # Week 1 failure checks
 
-Both checks ran on `codex/verify-week1-checks` on December 16, 2026. The API code and [CI workflow](../.github/workflows/ci.yml) stayed unchanged throughout.
+Both checks ran on December 16, 2026. The API code and [CI workflow](../.github/workflows/ci.yml) stayed unchanged throughout.
 
 ## PostgreSQL outage
 
