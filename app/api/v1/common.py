@@ -59,6 +59,8 @@ def register_errors(app: FastAPI) -> None:
 class RequestLimits:
     """Bound each API client's fixed window and cap both known and streamed body sizes."""
 
+    max_clients = 10_000
+
     def __init__(self, app: ASGIApp, settings: Settings) -> None:
         self.app = app
         self.maximum = settings.requests_per_minute
@@ -73,7 +75,7 @@ class RequestLimits:
         now = monotonic()
         while self.windows and next(iter(self.windows.values()))[0] <= now:
             self.windows.popitem(last=False)
-        if key not in self.windows and len(self.windows) >= 10000:
+        if key not in self.windows and len(self.windows) >= self.max_clients:
             return math.ceil(next(iter(self.windows.values()))[0] - now)
         end, count = self.windows.get(key, (now + 60, 0))
         if count >= self.maximum:

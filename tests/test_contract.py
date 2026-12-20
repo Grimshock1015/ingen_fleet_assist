@@ -119,6 +119,26 @@ async def test_storage_failure_is_redacted(api: httpx.AsyncClient) -> None:
     assert "private details" not in r.text
 
 
+async def test_rate_limit_expiry_and_capacity(
+    api: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.api.v1.common.RequestLimits.max_clients", 1)
+    clock = Mock(return_value=50.0)
+    monkeypatch.setattr("app.api.v1.common.monotonic", clock)
+    assert (await api.post("/v1/ask", json=ASK)).status_code == 200
+    clock.return_value = 80.5
+    headers = {"X-API-Key": "new-client"}
+    denied = await api.post("/v1/ask", headers=headers, json=ASK)
+    assert denied.status_code == 429 and denied.headers["retry-after"] == "30"
+    clock.return_value = 110.0
+    assert (await api.post("/v1/ask", headers=headers, json=ASK)).status_code == 200
+
+
+async def test_invalid_content_length(api: httpx.AsyncClient) -> None:
+    r = await api.post("/v1/ask", headers={"Content-Length": "-1"}, json=ASK)
+    assert r.status_code == 400 and r.json()["code"] == "bad_request"
+
+
 async def test_routes_and_validation(api: httpx.AsyncClient) -> None:
     r = await api.post("/v1/ask", json={"question": "   ", "platform": "secret-input"})
     assert r.status_code == 422 and "secret-input" not in r.text
