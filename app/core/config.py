@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     postgres_password: SecretStr | None = None
     ollama_base_url: AnyHttpUrl = AnyHttpUrl("http://127.0.0.1:11434")
     probe_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
+    max_upload_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
+    requests_per_minute: int = Field(default=120, gt=0)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     @property
