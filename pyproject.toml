@@ -1,13 +1,18 @@
 [project]
 name = "ingen-fleet-assist"
-version = "0.1.0"
-description = "Fleet support service foundation"
+version = "0.2.0"
+description = "Fleet support document ingestion and service API"
 requires-python = ">=3.11,<3.12"
 dependencies = [
+    "alembic>=1.14,<2",
     "asyncpg>=0.30,<1",
-    "fastapi>=0.115,<1",
+    "beautifulsoup4>=4.13,<5",
+    "fastapi>=0.168.1,<1",
     "httpx>=0.28,<1",
+    "markdown-it-py>=4,<5",
     "pydantic-settings>=2.7,<3",
+    "pypdf>=6,<8",
+    "python-multipart>=0.0.20,<1",
     "sqlalchemy[asyncio]>=2.0,<2.1",
     "uvicorn>=0.34,<1",
 ]
