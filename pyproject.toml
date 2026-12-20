@@ -45,4 +45,6 @@ addopts = "-ra --strict-markers"
 
 [tool.coverage.run]
 branch = true
+# SQLAlchemy's asynchronous driver switches greenlets during database operations.
+concurrency = ["thread", "greenlet"]
 source = ["app"]
