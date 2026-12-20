@@ -1,0 +1,159 @@
+"""Exercise the migration and actual transaction boundaries in fresh PostgreSQL schemas."""
+
+import asyncio
+import os
+from collections.abc import AsyncIterator
+from uuid import UUID, uuid4
+
+import httpx
+import pytest
+from alembic.config import Config
+from sqlalchemy import Connection, func, select, text
+from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.schema import CreateSchema, DropSchema
+
+from alembic import command
+from app.core.config import Settings
+from app.db.models import Chunk, DocumentVersion, Job, active_chunks
+from app.main import create_app
+
+pytestmark = [
+    pytest.mark.anyio,
+    pytest.mark.skipif(os.getenv("RUN_POSTGRES_TESTS") != "1", reason="Set RUN_POSTGRES_TESTS=1"),
+]
+
+
+def migrate(connection: Connection) -> None:
+    config = Config("alembic.ini")
+    config.attributes["connection"] = connection
+    command.upgrade(config, "head")
+    command.downgrade(config, "base")
+    command.upgrade(config, "head")
+
+
+@pytest.fixture
+async def pg() -> AsyncIterator[AsyncEngine]:
+    schema = "test_" + uuid4().hex
+    engine = create_async_engine(
+        Settings().database_url, connect_args={"server_settings": {"search_path": schema}}
+    )
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(CreateSchema(schema))
+            await conn.run_sync(migrate)
+        yield engine
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(DropSchema(schema, cascade=True, if_exists=True))
+        await engine.dispose()
+
+
+@pytest.fixture
+async def http(pg: AsyncEngine) -> AsyncIterator[httpx.AsyncClient]:
+    app = create_app(Settings())
+    async with (
+        app.router.lifespan_context(app),
+        httpx.AsyncClient(base_url="http://test", transport=httpx.ASGITransport(app=app)) as client,
+    ):
+        app.state.sessions = async_sessionmaker(pg, expire_on_commit=False)
+        yield client
+
+
+async def upload(
+    http: httpx.AsyncClient,
+    body: str = "E-214 old row",
+    filename: str = "manual.md",
+    version: str = "v1",
+    day: int = 1,
+    platform: str = "aido_rover",
+) -> httpx.Response:
+    return await http.post(
+        "/v1/documents",
+        files={"file": (filename, f"# Drive\n## Codes\n{body}".encode(), "text/markdown")},
+        data={
+            "platform": platform,
+            "doc_type": "manual",
+            "version": version,
+            "effective_date": f"2026-01-{day:02d}T01:00:00+01:00",
+        },
+    )
+
+
+async def test_concurrent_duplicate_and_job(http: httpx.AsyncClient, pg: AsyncEngine) -> None:
+    responses = await asyncio.gather(upload(http), upload(http))
+    assert sorted(r.status_code for r in responses) == [200, 202]
+    assert len({r.json()["job_id"] for r in responses}) == 1
+    assert len({r.json()["document_id"] for r in responses}) == 1
+    first = next(r for r in responses if r.status_code == 202)
+    assert not first.json()["duplicate"]
+    status = await http.get(first.headers["location"])
+    assert status.status_code == 200
+    assert status.json()["state"] == "succeeded" and status.json()["progress"] == 100
+    assert status.json()["result"] == {"chunk_count": 1}
+    async with pg.connect() as conn:
+        for model in (Job, DocumentVersion, Chunk):
+            assert await conn.scalar(select(func.count()).select_from(model)) == 1
+    other = await upload(http, platform="fari")
+    assert other.status_code == 202
+    assert other.json()["document_id"] != first.json()["document_id"]
+
+
+async def test_revisions_and_soft_delete(http: httpx.AsyncClient, pg: AsyncEngine) -> None:
+    original = (await upload(http)).json()
+    url = "/v1/documents/" + original["document_id"]
+    current = await upload(http, "E-214 new row", version="v2", day=2)
+    assert current.status_code == 202 and current.json()["document_id"] == original["document_id"]
+    assert (await upload(http)).json()["job_id"] == original["job_id"]
+    assert (await upload(http, "changed", day=3)).json()["code"] == "version_conflict"
+    assert (await upload(http, "older", version="v0")).json()["code"] == "stale_revision"
+    history = (await http.get(url)).json()["versions"]
+    assert [(r["version"], r["is_active"]) for r in history] == [("v2", True), ("v1", False)]
+    assert history[0]["effective_date"] == "2026-01-02T00:00:00Z"
+    assert not (await http.get("/v1/documents?active_version=v1")).json()["items"]
+    async with async_sessionmaker(pg)() as session:
+        passage, revision, doc = (await session.execute(active_chunks())).one()
+        assert (passage.text, passage.page, passage.section_path) == (
+            "E-214 new row",
+            1,
+            "Drive > Codes",
+        )
+        assert revision.version == "v2" and doc.id == UUID(original["document_id"])
+    deleted = await http.delete(url)
+    assert deleted.status_code == 204 and deleted.content == b""
+    assert (await http.delete(url)).status_code == 404
+    assert (await http.get(url)).status_code == 404
+    assert (await upload(http)).json()["code"] == "document_deleted"
+    assert (await http.get("/v1/documents")).json()["items"] == []
+    assert (await http.get("/v1/jobs/" + original["job_id"])).status_code == 200
+    assert (await http.get("/v1/jobs/" + str(uuid4()))).status_code == 404
+    async with pg.connect() as conn:
+        assert not (await conn.execute(active_chunks())).all()
+        assert await conn.scalar(select(func.count()).select_from(Chunk)) == 2
+
+
+async def test_rollback_after_retiring_previous(http: httpx.AsyncClient, pg: AsyncEngine) -> None:
+    first = (await upload(http)).json()
+    async with pg.begin() as conn:
+        await conn.execute(text("ALTER TABLE chunks ADD CHECK (text <> 'fail insert')"))
+    failure = await upload(http, "fail insert", version="v2", day=2)
+    assert failure.status_code == 503
+    assert "fail insert" not in failure.text
+    metadata = (await http.get("/v1/documents/" + first["document_id"])).json()
+    assert len(metadata["versions"]) == 1
+    assert metadata["active_version"]["is_active"]
+    async with pg.connect() as conn:
+        assert (await conn.execute(active_chunks())).one().text == "E-214 old row"
+
+
+async def test_cursor_filters_and_invalid_cursor(http: httpx.AsyncClient) -> None:
+    ids = [(await upload(http, filename=f"d{i}.md")).json()["document_id"] for i in range(3)]
+    await upload(http, platform="fari")
+    params = {"platform": "aido_rover", "doc_type": "manual", "active_version": "v1", "limit": "2"}
+    first = (await http.get("/v1/documents", params=params)).json()
+    params["cursor"] = first["next_cursor"]
+    second = (await http.get("/v1/documents", params=params)).json()
+    assert [d["document_id"] for d in first["items"] + second["items"]] == ids
+    assert second["next_cursor"] is None
+    params["platform"] = "fari"
+    assert (await http.get("/v1/documents", params=params)).status_code == 422
+    assert (await http.get("/v1/documents?cursor=garbage")).json()["code"] == "invalid_cursor"
