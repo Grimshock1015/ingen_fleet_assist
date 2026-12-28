@@ -54,7 +54,7 @@ STOP = frozenset(
 @dataclass(frozen=True)
 class Fusion:
     candidates: int = 20
-    constant: int = 60
+    constant: int = 5
 
     def __post_init__(self) -> None:
         if self.candidates < 1 or self.constant < 0:
