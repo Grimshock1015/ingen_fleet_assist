@@ -13,9 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async
 from sqlalchemy.schema import CreateSchema, DropSchema
 
 from alembic import command
+from app.clients.embedder import StubEmbedder
 from app.core.config import Settings
 from app.db.models import Chunk, DocumentVersion, Job, active_chunks
 from app.main import create_app
+from app.services.indexing import IndexStatus, check_index, repair_index
+from app.workers.embedding import EmbeddingWorker
 
 pytestmark = [
     pytest.mark.anyio,
@@ -26,6 +29,7 @@ pytestmark = [
 def migrate(connection: Connection) -> None:
     config = Config("alembic.ini")
     config.attributes["connection"] = connection
+    config.attributes["version_table_schema"] = connection.scalar(text("SELECT current_schema()"))
     command.upgrade(config, "head")
     command.downgrade(config, "base")
     command.upgrade(config, "head")
@@ -35,7 +39,8 @@ def migrate(connection: Connection) -> None:
 async def pg() -> AsyncIterator[AsyncEngine]:
     schema = "test_" + uuid4().hex
     engine = create_async_engine(
-        Settings().database_url, connect_args={"server_settings": {"search_path": schema}}
+        Settings().database_url,
+        connect_args={"server_settings": {"search_path": f"{schema},public"}},
     )
     try:
         async with engine.begin() as conn:
@@ -157,3 +162,55 @@ async def test_cursor_filters_and_invalid_cursor(http: httpx.AsyncClient) -> Non
     params["platform"] = "fari"
     assert (await http.get("/v1/documents", params=params)).status_code == 422
     assert (await http.get("/v1/documents?cursor=garbage")).json()["code"] == "invalid_cursor"
+
+
+async def test_vector_publication_and_repair(http: httpx.AsyncClient, pg: AsyncEngine) -> None:
+    first = (await upload(http)).json()
+    second = (await upload(http, "replacement", version="v2", day=2)).json()
+    async with pg.begin() as conn:
+        listed = (
+            await conn.execute(
+                text(
+                    "SELECT document_version_id, is_active, model, model_version, "
+                    "platform, doc_type "
+                    "FROM retrieval_index ORDER BY is_active"
+                )
+            )
+        ).all()
+        assert [tuple(row) for row in listed] == [
+            (UUID(first["document_version_id"]), False, "stub", "1", "aido_rover", "manual"),
+            (UUID(second["document_version_id"]), True, "stub", "1", "aido_rover", "manual"),
+        ]
+        await conn.execute(text("UPDATE chunk_embeddings SET content_hash = 'stale'"))
+    worker = EmbeddingWorker(StubEmbedder(), 1)
+    async with async_sessionmaker(pg)() as db:
+        async with db.begin():
+            assert await check_index(db, worker.model) == IndexStatus(1, 1, 0, 1)
+        assert await repair_index(db, worker) == 1
+        async with db.begin():
+            await db.execute(text("DELETE FROM chunk_embeddings WHERE content_hash <> 'stale'"))
+            assert await check_index(db, worker.model) == IndexStatus(1, 0, 1, 0)
+        assert await repair_index(db, worker) == 1
+        assert await repair_index(db, worker) == 0
+        assert (await check_index(db, worker.model)).healthy
+
+
+async def test_failed_encoding_preserves_the_published_revision(
+    http: httpx.AsyncClient, pg: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    first = (await upload(http)).json()
+    monkeypatch.setattr(StubEmbedder, "encode", lambda self, texts: [])
+    response = await upload(http, "replacement", version="v2", day=2)
+    assert response.status_code == 503 and response.json()["code"] == "embedding_unavailable"
+    assert (await upload(http)).json()["duplicate"]
+    async with pg.connect() as conn:
+        current = (
+            (
+                await conn.execute(
+                    text("SELECT document_version_id FROM retrieval_index WHERE is_active")
+                )
+            )
+            .scalars()
+            .all()
+        )
+        assert current == [UUID(first["document_version_id"])]

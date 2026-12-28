@@ -1,3 +1,4 @@
+from pathlib import Path
 from typing import Literal
 
 from pydantic import AnyHttpUrl, Field, SecretStr
@@ -17,6 +18,9 @@ class Settings(BaseSettings):
     probe_timeout_seconds: float = Field(default=2.0, gt=0, le=30)
     max_upload_bytes: int = Field(default=5 * 1024 * 1024, gt=0)
     requests_per_minute: int = Field(default=120, gt=0)
+    embedder: Literal["minilm", "stub"] = "minilm"
+    embedding_model_dir: Path = Path("data/minilm")
+    embedding_batch_size: int = Field(default=32, ge=1, le=128)
     log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
     @property

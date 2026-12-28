@@ -3,6 +3,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 
+from pgvector.sqlalchemy import VECTOR
 from sqlalchemy import (
     CheckConstraint,
     DateTime,
@@ -66,6 +67,17 @@ class Chunk(Base):
     text: Mapped[str]
     token_count: Mapped[int] = mapped_column(CheckConstraint("token_count > 0"))
     content_hash: Mapped[str]
+
+
+class ChunkEmbedding(Base):
+    """Visibility and scalar filters come from the authoritative revision and document."""
+
+    __tablename__ = "chunk_embeddings"
+    chunk_id: Mapped[UUID] = mapped_column(ForeignKey("chunks.id"), primary_key=True)
+    model: Mapped[str] = mapped_column(primary_key=True)
+    model_version: Mapped[str] = mapped_column(primary_key=True)
+    content_hash: Mapped[str]
+    embedding: Mapped[list[float]] = mapped_column(VECTOR(384))
 
 
 class Job(Base):

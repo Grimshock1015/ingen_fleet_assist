@@ -25,12 +25,15 @@ from app.models.document import (
     Revision,
 )
 from app.models.errors import ServiceError
+from app.services.indexing import embed_chunks
 from app.services.ingestion.parsers import parse, source_key
+from app.workers.embedding import EmbeddingUnavailable, EmbeddingWorker
 
 
 async def ingest(
     db: AsyncSession,
     *,
+    worker: EmbeddingWorker | None,
     filename: str,
     media_type: str,
     data: bytes,
@@ -87,7 +90,7 @@ async def ingest(
             )
         )
         await db.flush()
-        db.add_all(
+        chunks = [
             Chunk(
                 id=uuid5(version_id, str(i)),
                 document_version_id=version_id,
@@ -99,7 +102,16 @@ async def ingest(
                 content_hash=p.content_hash,
             )
             for i, p in enumerate(passages)
-        )
+        ]
+        if worker is None:
+            raise ServiceError(503, "embedding_unavailable", "Cannot index this revision.")
+        try:
+            vectors = await embed_chunks(worker, chunks)
+        except EmbeddingUnavailable as exc:
+            raise ServiceError(503, "embedding_unavailable", "Cannot index this revision.") from exc
+        db.add_all(chunks)
+        await db.flush()
+        db.add_all(vectors)
         job = Job(document_version_id=version_id, state="succeeded", progress=100, attempts=1)
         db.add(job)
         await db.flush()
