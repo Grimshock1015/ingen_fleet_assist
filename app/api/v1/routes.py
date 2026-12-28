@@ -19,7 +19,9 @@ from app.models.document import (
     Version,
 )
 from app.models.errors import ErrorResponse, ServiceError
+from app.models.search import SearchRequest, SearchResponse
 from app.services import documents
+from app.services.retrieval.search import search
 
 errors: dict[int | str, dict[str, Any]] = {
     status: {"model": ErrorResponse, "description": description}
@@ -128,6 +130,16 @@ async def delete_document(id: UUID, db: Database) -> None:
 async def get_job(id: UUID, db: Database) -> JobStatus:
     """Read import progress and its result. Ingestion currently completes within the upload."""
     return await documents.job_status(db, id)
+
+
+@router.post("/search", tags=["Search"])
+async def find_chunks(body: SearchRequest, db: Database, request: Request) -> SearchResponse:
+    """Rank current passages by platform and optional filters.
+
+    Exact fault codes require matching entries. If dense search fails, keyword and code
+    matches remain available with degraded=true. A complete database outage returns 503.
+    """
+    return await search(db, body, request.app.state.embeddings)
 
 
 @router.post("/ask", tags=["Answers"])

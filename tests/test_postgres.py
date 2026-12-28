@@ -214,3 +214,64 @@ async def test_failed_encoding_preserves_the_published_revision(
             .all()
         )
         assert current == [UUID(first["document_version_id"])]
+
+
+async def test_search_filters_replacements_and_deletion(http: httpx.AsyncClient) -> None:
+    first = (await upload(http, "E-214 old alert")).json()
+    current = (await upload(http, "E-241 | new alert", day=2, version="v2")).json()
+    await upload(http, "E-214 | other platform", platform="fari")
+    request = {"platform": "aido_rover", "query": "alert"}
+    response = await http.post("/v1/search", json=request)
+    assert response.status_code == 200 and not response.json()["degraded"]
+    (row,) = response.json()["results"]
+    assert row["document_id"] == first["document_id"]
+    assert row["document_version_id"] == current["document_version_id"]
+    assert (row["page"], row["section_path"], row["version"]) == (1, "Drive > Codes", "v2")
+    assert row["text"] == "E-241 | new alert" and row["score"] > 0
+    for change in [
+        {"query": "E-214"},
+        {"doc_type": "sop"},
+        {"document_id": str(uuid4())},
+        {"document_version_id": first["document_version_id"]},
+    ]:
+        assert (await http.post("/v1/search", json=request | change)).json()["results"] == []
+    await http.delete("/v1/documents/" + first["document_id"])
+    assert (await http.post("/v1/search", json=request)).json()["results"] == []
+
+
+async def test_keyword_fallback_for_missing_index_and_vector_sql_failure(
+    http: httpx.AsyncClient, pg: AsyncEngine
+) -> None:
+    await upload(http, "SP-07 | Review the camera assignment")
+    await upload(http, "SP-007 | Review the missing date", filename="time.md")
+    await upload(http, "SP-07 | camera reference for another site", platform="fari")
+    request = {"platform": "aido_rover", "query": "camera assignment"}
+    async with pg.begin() as conn:
+        await conn.execute(text("DELETE FROM chunk_embeddings"))
+    partial = (await http.post("/v1/search", json=request)).json()
+    assert partial["degraded_reason"] == "incomplete_index"
+    assert len(partial["results"]) == 1
+    async with pg.begin() as conn:
+        await conn.execute(text("ALTER TABLE chunk_embeddings RENAME embedding TO unavailable"))
+    for query in ["camera assignment", "What does sp-07 mean?"]:
+        response = await http.post("/v1/search", json=request | {"query": query})
+        assert response.status_code == 200
+        body = response.json()
+        assert body["degraded"] and body["degraded_reason"] == "vector_unavailable"
+        (hit,) = body["results"]
+        assert hit["text"] == "SP-07 | Review the camera assignment"
+        assert hit["exact_code_match"] == ("sp-07" in query)
+
+
+async def test_model_failure_and_top_k(
+    http: httpx.AsyncClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for i in range(3):
+        await upload(http, f"map review {i}", filename=f"map{i}.md")
+    monkeypatch.setattr(StubEmbedder, "encode", lambda self, texts: [])
+    response = await http.post(
+        "/v1/search", json={"platform": "aido_rover", "query": "map", "top_k": 2}
+    )
+    assert response.status_code == 200
+    assert response.json()["degraded_reason"] == "embedding_unavailable"
+    assert len(response.json()["results"]) == 2
