@@ -29,6 +29,8 @@ data/
 *.zip
 *.gguf
 *.safetensors
+*.onnx
+gold_set*.jsonl
 
 # IDEs and OS
 .vscode/
