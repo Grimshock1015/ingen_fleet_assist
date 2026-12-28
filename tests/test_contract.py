@@ -117,6 +117,25 @@ async def test_storage_failure_is_redacted(api: httpx.AsyncClient) -> None:
     r = await api.get("/v1/documents")
     assert r.status_code == 503 and r.json()["code"] == "storage_unavailable"
     assert "private details" not in r.text
+    search = await api.post("/v1/search", json={"platform": "aido_rover", "query": "fault"})
+    assert search.status_code == 503 and search.json()["code"] == "storage_unavailable"
+
+
+async def test_search_rejects_invalid_filters(client: httpx.AsyncClient) -> None:
+    changes: list[dict[str, object]] = [
+        {"query": "  "},
+        {"top_k": 0},
+        {"top_k": 21},
+        {"top_k": True},
+        {"platform": "all"},
+        {"is_active": False},
+    ]
+    for change in changes:
+        response = await client.post(
+            "/v1/search", json={"query": "alert", "platform": "aido_rover", **change}
+        )
+        assert response.status_code == 422
+        assert response.json()["code"] == "validation_error"
 
 
 async def test_rate_limit_expiry_and_capacity(
@@ -149,7 +168,8 @@ async def test_routes_and_validation(api: httpx.AsyncClient) -> None:
     operations = [
         op for path, methods in paths.items() if path.startswith("/v1/") for op in methods.values()
     ]
-    assert len(operations) == 6
+    assert len(operations) == 7
+    assert "post" in paths["/v1/search"]
     for op in operations:
         assert op["description"]
         schema = op["responses"]["422"]["content"]["application/json"]["schema"]

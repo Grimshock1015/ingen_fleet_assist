@@ -48,7 +48,7 @@ def create_app(settings: Settings) -> FastAPI:
 
     application = FastAPI(
         title="Fleet Assist",
-        version="0.2.0",
+        version="0.3.0",
         lifespan=lifespan,
         form_limits={"max_fields": 4, "max_files": 1, "max_part_size": 1024},
     )

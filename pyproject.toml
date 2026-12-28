@@ -1,7 +1,7 @@
 [project]
 name = "ingen-fleet-assist"
-version = "0.2.0"
-description = "Fleet support document ingestion and service API"
+version = "0.3.0"
+description = "Fleet support document ingestion and hybrid search API"
 requires-python = ">=3.11,<3.12"
 dependencies = [
     "alembic>=1.14,<2",
