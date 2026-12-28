@@ -84,6 +84,7 @@ async def upload(
         raise ServiceError(413, "upload_too_large", "File exceeds the size limit.")
     receipt = await documents.ingest(
         db,
+        worker=request.app.state.embeddings,
         filename=file.filename or "",
         media_type=file.content_type or "",
         data=data,

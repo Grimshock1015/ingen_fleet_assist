@@ -20,6 +20,11 @@ def anyio_backend() -> str:
     return "asyncio"
 
 
+@pytest.fixture(autouse=True)
+def offline_embeddings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("EMBEDDER", "stub")
+
+
 @pytest.fixture
 def connection() -> AsyncMock:
     connection = AsyncMock(spec=AsyncConnection)

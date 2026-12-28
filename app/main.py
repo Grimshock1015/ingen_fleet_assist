@@ -1,3 +1,4 @@
+import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
@@ -11,6 +12,7 @@ from app.api.v1.routes import router as v1
 from app.core.config import Settings
 from app.core.logging import RequestLogMiddleware, configure_logging
 from app.services.readiness import ReadinessService
+from app.workers.embedding import EmbeddingUnavailable, EmbeddingWorker
 
 
 def create_app(settings: Settings) -> FastAPI:
@@ -30,6 +32,11 @@ def create_app(settings: Settings) -> FastAPI:
         )
         try:
             application.state.sessions = async_sessionmaker(engine, expire_on_commit=False)
+            try:
+                application.state.embeddings = await EmbeddingWorker.start(settings)
+            except EmbeddingUnavailable:
+                logging.getLogger(__name__).warning("embedding.unavailable")
+                application.state.embeddings = None
             application.state.max_upload_bytes = settings.max_upload_bytes
             async with httpx.AsyncClient(
                 base_url=str(settings.ollama_base_url), timeout=timeout, trust_env=False
